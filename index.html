@@ -783,7 +783,7 @@ function custoMassaBase(lista){
 }
 
 // ---- Cadastro de produtos novos (ex.: marmita de cookie) ----
-function novoProdVazio(msg){ return { editId:null, nome:"", receitaId:RECEITA_BASE_ID, massaQtd:"1", preco:"", ing:[], emb:[], msg:msg || "" }; }
+function novoProdVazio(msg){ return { editId:null, nome:"", receitaId:RECEITA_BASE_ID, massaQtd:"1", preco:"", ing:[], emb:[], recheioAberto:false, msg:msg || "" }; }
 let novoProd = novoProdVazio();
 function produtoTemMovimento(id){
   const marca = `"${id}"`;
@@ -798,6 +798,22 @@ function montarIngProprio(nome, q, u){
 // Embalagem de produto: ligada ao cadastro pelo nome. Estes ajudantes evitam nome escrito diferente.
 function normNome(t){ return String(t||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]/g,""); }
 function acharEmbalagem(nome){ const k = normNome(nome); const it = k ? itensExtras.find(x=>normNome(x.nome) === k) : null; return it ? it.nome : null; }
+// Recheio: etiqueta de preço de cada ingrediente e aviso dos que ainda estão sem preço em Comprar
+function tagPrecoIng(i){
+  const c = custoIngrediente(i);
+  return c === null
+    ? ` <span style="color:var(--neg); font-size:.8rem;">(sem preço em Comprar)</span>`
+    : ` <span style="opacity:.65; font-size:.8rem;">(custa ${brlUn(c)})</span>`;
+}
+function avisoRecheio(lista, comBotao){
+  if (!lista.length) return "";
+  const sem = lista.filter(i=> custoIngrediente(i) === null).map(i=> i.n);
+  if (sem.length){
+    return `<div style="font-size:.85rem; color:var(--neg); margin:.3rem 0;">Atenção: ${sem.map(esc).join(", ")} ainda ${sem.length > 1 ? "não têm" : "não tem"} preço. Vá em Comprar e lance a compra${sem.length > 1 ? " de cada um" : ""} (ou use Corrigir) para o app calcular o custo do recheio por cookie.${comBotao ? ` <button type="button" class="btn-sec" id="np-ir-comprar" style="padding:.1rem .7rem; margin-left:.3rem;">Ir para Comprar</button>` : ""}</div>`;
+  }
+  const total = lista.reduce((a,i)=> a + custoIngrediente(i), 0);
+  return `<div style="font-size:.85rem; margin:.3rem 0;">Todos têm preço. O recheio custa <b>${brlUn(total)}</b> por unidade do produto.</div>`;
+}
 function embTemPreco(nome){ const it = itensExtras.find(x=>x.nome === nome); return !!it && parseFloat(it.precoUnitario) > 0; }
 function textoQtdIng(i){ return i.unidade === "un" ? (i.qtd + " un") : (i.g + " g"); }
 function renderProdutosNovos(grade){
@@ -817,6 +833,7 @@ function renderProdutosNovos(grade){
       <table>${tableHead()}<tbody>${linhasIng || `<tr><td colspan="2" style="opacity:.7;">Sem ingrediente a mais.</td></tr>`}</tbody></table>
       <div class="sub" style="margin-top:.7rem;">Embalagem de cada unidade</div>
       <table><tbody>${linhasEmb || `<tr><td style="opacity:.7;">Usa a embalagem padrão dos cookies.</td></tr>`}</tbody></table>
+      ${avisoRecheio(p.recheio, false)}
       ${avisoEmb}
       <div class="acoes" style="display:flex; gap:.5rem; align-items:center; flex-wrap:wrap;">
         <button class="btn-sec" data-edit-prod="${esc(p.id)}" type="button">Editar produto</button>
@@ -847,15 +864,20 @@ function renderProdutosNovos(grade){
       <div class="sub" style="margin:0;">Quanta massa de cookie vai em cada unidade? Escreva em cookies: 2 quer dizer a massa de 2 cookies. O app multiplica a massa-base por esse número (manteiga, farinha, ovo, chocolate e açúcar).</div>
       <input id="np-massa" type="number" step="0.5" min="0" inputmode="decimal" value="${esc(novoProd.massaQtd)}" style="${inp}">
       <input id="np-preco" type="number" step="0.01" inputmode="decimal" placeholder="Preço de venda (R$)" value="${esc(novoProd.preco)}" style="${inp}">
-      <strong style="font-size:.9rem;">Ingredientes a mais (por unidade)</strong>
+      <button id="np-rec-toggle" type="button" class="btn-sec">${novoProd.recheioAberto ? "Fechar recheio" : (novoProd.ing.length ? "Recheio (" + novoProd.ing.length + " ingrediente" + (novoProd.ing.length > 1 ? "s" : "") + ") — abrir" : "+ Adicionar recheio")}</button>
+      ${!novoProd.recheioAberto && novoProd.ing.length ? avisoRecheio(novoProd.ing, false) : ""}
+      ${novoProd.recheioAberto ? `
+      <strong style="font-size:.9rem;">Recheio (por unidade do produto)</strong>
       <div class="sub" style="margin:0;">Escreva o <b>total que vai em cada unidade inteira</b>. Exemplo: se a marmita toda leva 86 g de Nutella, escreva 86. O app <b>não</b> multiplica esse número pela massa.</div>
-      ${novoProd.ing.length ? `<ul style="margin:0; padding-left:1.1rem; font-size:.9rem; display:grid; gap:.35rem;">${novoProd.ing.map((i,k)=>`<li>${esc(i.n)}: <input type="number" step="0.1" inputmode="decimal" data-np-q-ing="${k}" value="${i.unidade === "un" ? i.qtd : i.g}" style="${nIn}"> ${i.unidade === "un" ? "un" : "g"} <button type="button" class="btn-sec" data-np-del-ing="${k}" style="padding:.1rem .6rem; margin-left:.4rem;">tirar</button></li>`).join("")}</ul>` : ""}
+      ${novoProd.ing.length ? `<ul style="margin:0; padding-left:1.1rem; font-size:.9rem; display:grid; gap:.35rem;">${novoProd.ing.map((i,k)=>`<li>${esc(i.n)}${tagPrecoIng(i)}: <input type="number" step="0.1" inputmode="decimal" data-np-q-ing="${k}" value="${i.unidade === "un" ? i.qtd : i.g}" style="${nIn}"> ${i.unidade === "un" ? "un" : "g"} <button type="button" class="btn-sec" data-np-del-ing="${k}" style="padding:.1rem .6rem; margin-left:.4rem;">tirar</button></li>`).join("")}</ul>` : ""}
       <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
         <input id="np-ing-n" list="np-ing-lista" type="text" placeholder="Ingrediente" style="${CK_INPUT} flex:2; min-width:140px;">
         <input id="np-ing-q" type="number" step="0.1" inputmode="decimal" placeholder="Quanto" style="${CK_INPUT} flex:1; min-width:80px;">
         <select id="np-ing-u" style="${CK_INPUT}"><option value="g">gramas</option><option value="un">unidades</option></select>
         <button id="np-ing-add" type="button" class="btn-sec">+ ingrediente</button>
       </div>
+      ${avisoRecheio(novoProd.ing, true)}
+      ` : ""}
       <strong style="font-size:.9rem;">Embalagem do produto</strong>
       ${novoProd.emb.length ? `<ul style="margin:0; padding-left:1.1rem; font-size:.9rem; display:grid; gap:.35rem;">${novoProd.emb.map((e,k)=>`<li>${esc(e.nome)}${embTemPreco(e.nome) ? "" : ` <span style="color:var(--neg); font-size:.8rem;">(sem preço)</span>`}: <input type="number" step="1" min="1" inputmode="numeric" data-np-q-emb="${k}" value="${esc(String(e.qtd))}" style="${nIn}"> un <button type="button" class="btn-sec" data-np-del-emb="${k}" style="padding:.1rem .6rem; margin-left:.4rem;">tirar</button></li>`).join("")}</ul>` : ""}
       <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
@@ -876,6 +898,8 @@ function renderProdutosNovos(grade){
 
   const q = id => f.querySelector("#" + id);
   q("np-nome").addEventListener("input", e=>{ novoProd.nome = e.target.value; });
+  q("np-rec-toggle").addEventListener("click", ()=>{ novoProd.recheioAberto = !novoProd.recheioAberto; render(); });
+  const irC = q("np-ir-comprar"); if (irC) irC.addEventListener("click", ()=> irPara("comprar"));
   q("np-receita").addEventListener("change", e=>{ novoProd.receitaId = e.target.value; console.log("[receitas-massa] produto em edicao agora usa:", novoProd.receitaId, "->", nomeReceitaMassa(novoProd.receitaId)); });
   q("np-massa").addEventListener("input", e=>{ novoProd.massaQtd = e.target.value; });
   q("np-preco").addEventListener("input", e=>{ novoProd.preco = e.target.value; });
@@ -888,7 +912,8 @@ function renderProdutosNovos(grade){
     const x = novoProd.emb[parseInt(e.target.dataset.npQEmb)], v = parseFloat(e.target.value);
     if (x && !isNaN(v) && v > 0) x.qtd = v;
   }));
-  q("np-ing-add").addEventListener("click", ()=>{
+  const btnIngAdd = q("np-ing-add");   // só existe quando a seção Recheio está aberta
+  if (btnIngAdd) btnIngAdd.addEventListener("click", ()=>{
     const n = q("np-ing-n").value.trim(), v = parseFloat(q("np-ing-q").value);
     if (!n || isNaN(v) || v <= 0){ novoProd.msg = "Escreva o ingrediente e quanto vai em cada unidade."; render(); return; }
     novoProd.ing.push(montarIngProprio(n, v, q("np-ing-u").value)); novoProd.msg = ""; render();
@@ -946,7 +971,7 @@ function renderProdutosNovos(grade){
     const p = produtosExtras.find(x=>x.id === b.dataset.editProd);
     if (!p) return;
     novoProd = { editId:p.id, nome:p.nome, receitaId:p.receitaId || RECEITA_BASE_ID, massaQtd:String(p.massaQtd), preco:String(precosVenda[p.id] ?? ""),
-      ing:p.recheio.map(i=>Object.assign({}, i)), emb:p.emb.map(e=>Object.assign({}, e)), msg:"" };
+      ing:p.recheio.map(i=>Object.assign({}, i)), emb:p.emb.map(e=>Object.assign({}, e)), recheioAberto:p.recheio.length > 0, msg:"" };
     render();
     const alvo = document.getElementById("np-form");
     if (alvo) alvo.scrollIntoView({ behavior:"smooth", block:"start" });
@@ -1278,6 +1303,7 @@ function todosIngredientesUnicos(){
   massaBase.forEach(i=> map.set(i.n, i));
   sabores.forEach(s=> s.recheio.forEach(i=> map.set(i.n, i)));
   receitasMassa.forEach(r=> ingsDaReceita(r).forEach(i=>{ if (!map.has(i.n)) map.set(i.n, i); }));
+  try { novoProd.ing.forEach(i=>{ if (!map.has(i.n)) map.set(i.n, i); }); } catch(e) {}   // recheio que está sendo cadastrado já aparece em Comprar
   return Array.from(map.values());
 }
 
