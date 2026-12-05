@@ -609,6 +609,36 @@ function loadReceitasMassa(){
 function saveReceitasMassa(l){ try{ localStorage.setItem(RECEITAS_MASSA_KEY, JSON.stringify(l)); }catch(e){ console.warn("[receitas-massa] falha ao gravar no navegador:", e); } marcarAlterado(); }
 let receitasMassa = loadReceitasMassa();
 console.log("[receitas-massa] receitas extras carregadas:", receitasMassa.length);
+
+// ---- Receitas de recheio: o total da receita (g) vira custo por grama; o produto diz quantos gramas leva ----
+const RECEITAS_RECHEIO_KEY = "casaruth_receitas_recheio";
+const G_OVO = 50;   // peso médio de 1 ovo, em gramas (para somar o peso da receita do recheio)
+function loadReceitasRecheio(){
+  try{ const l = JSON.parse(localStorage.getItem(RECEITAS_RECHEIO_KEY) || "[]"); return Array.isArray(l) ? l : []; }
+  catch(e){ return []; }
+}
+function saveReceitasRecheio(l){ try{ localStorage.setItem(RECEITAS_RECHEIO_KEY, JSON.stringify(l)); }catch(e){} marcarAlterado(); }
+let receitasRecheio = loadReceitasRecheio();
+function pesoDoIngRec(i){ return i.unidade === "un" ? (i.qtd || 0) * G_OVO : (i.g || 0); }
+function pesoRecheio(rec){ return rec.ing.reduce((a,i)=> a + pesoDoIngRec(i), 0); }
+// custo da receita inteira (null se faltar preço de algum ingrediente)
+function custoRecheioTotal(rec){
+  let t = 0;
+  for (const i of rec.ing){ const c = custoIngrediente(i); if (c === null) return null; t += c; }
+  return t;
+}
+// ingredientes que o produto gasta por unidade, vindos da receita de recheio escolhida (proporcional aos gramas)
+function ingsDoRecheioRec(p){
+  const rr = p && p.recheioRec;
+  if (!rr || !rr.id || !(parseFloat(rr.g) > 0)) return [];
+  const rec = receitasRecheio.find(r=> r.id === rr.id);
+  const peso = rec ? pesoRecheio(rec) : 0;
+  if (!rec || !(peso > 0)) return [];
+  const f = parseFloat(rr.g) / peso;
+  return rec.ing.map(i=> i.unidade === "un"
+    ? Object.assign({}, i, { qtd: i.qtd * f, porCookie:true, proprio:true, doRecheio:true })
+    : Object.assign({}, i, { g: i.g * f, porCookie:true, proprio:true, doRecheio:true }));
+}
 const RECEITA_BASE_ID = "base";
 function receitaMassaPorId(id){ return receitasMassa.find(r=>r.id === id) || null; }
 function nomeReceitaMassa(id){ const r = (id && id !== RECEITA_BASE_ID) ? receitaMassaPorId(id) : null; return r ? r.nome : "Receita 1 (massa-base)"; }
@@ -652,7 +682,7 @@ function sincronizarProdutosExtras(){
   for (let i = sabores.length - 1; i >= 0; i--) if (sabores[i].extra) sabores.splice(i, 1);
   produtosExtras.forEach(p=>{
     p.extra = true; p.recheio = p.recheio || []; p.emb = p.emb || []; if (!p.receitaId) p.receitaId = RECEITA_BASE_ID;
-    sabores.push(p);
+    sabores.push(Object.assign({}, p, { recheio: p.recheio.concat(ingsDoRecheioRec(p)) }));
     NOME_SABOR[p.id] = p.nome;
   });
 }
@@ -783,7 +813,7 @@ function custoMassaBase(lista){
 }
 
 // ---- Cadastro de produtos novos (ex.: marmita de cookie) ----
-function novoProdVazio(msg){ return { editId:null, nome:"", receitaId:RECEITA_BASE_ID, massaQtd:"1", preco:"", ing:[], emb:[], recheioAberto:false, msg:msg || "" }; }
+function novoProdVazio(msg){ return { editId:null, nome:"", receitaId:RECEITA_BASE_ID, massaQtd:"1", preco:"", ing:[], emb:[], recRec:{ id:"", g:"" }, recheioAberto:false, msg:msg || "" }; }
 let novoProd = novoProdVazio();
 function produtoTemMovimento(id){
   const marca = `"${id}"`;
@@ -798,6 +828,14 @@ function montarIngProprio(nome, q, u){
 // Embalagem de produto: ligada ao cadastro pelo nome. Estes ajudantes evitam nome escrito diferente.
 function normNome(t){ return String(t||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]/g,""); }
 function acharEmbalagem(nome){ const k = normNome(nome); const it = k ? itensExtras.find(x=>normNome(x.nome) === k) : null; return it ? it.nome : null; }
+// Prévia do custo do recheio escolhido no produto
+function previaRecheioRec(rr){
+  const rec = receitasRecheio.find(r=> r.id === rr.id);
+  if (!rec) return "";
+  const peso = pesoRecheio(rec), tot = custoRecheioTotal(rec), g = parseFloat(rr.g);
+  if (tot === null) return avisoRecheio(rec.ing, true);
+  return `<div style="font-size:.85rem; margin:.3rem 0;">O recheio custa <b>${brlUn(tot / peso)}</b> por grama.${g > 0 ? ` ${fmtNum(g)} g custam <b>${brlUn(tot / peso * g)}</b> por unidade.` : ""}</div>`;
+}
 // Recheio: etiqueta de preço de cada ingrediente e aviso dos que ainda estão sem preço em Comprar
 function tagPrecoIng(i){
   const c = custoIngrediente(i);
@@ -809,7 +847,7 @@ function avisoRecheio(lista, comBotao){
   if (!lista.length) return "";
   const sem = lista.filter(i=> custoIngrediente(i) === null).map(i=> i.n);
   if (sem.length){
-    return `<div style="font-size:.85rem; color:var(--neg); margin:.3rem 0;">Atenção: ${sem.map(esc).join(", ")} ainda ${sem.length > 1 ? "não têm" : "não tem"} preço. Vá em Comprar e lance a compra${sem.length > 1 ? " de cada um" : ""} (ou use Corrigir) para o app calcular o custo do recheio por cookie.${comBotao ? ` <button type="button" class="btn-sec" id="np-ir-comprar" style="padding:.1rem .7rem; margin-left:.3rem;">Ir para Comprar</button>` : ""}</div>`;
+    return `<div style="font-size:.85rem; color:var(--neg); margin:.3rem 0;">Atenção: ${sem.map(esc).join(", ")} ainda ${sem.length > 1 ? "não têm" : "não tem"} preço. Vá em Comprar e lance a compra${sem.length > 1 ? " de cada um" : ""} (ou use Corrigir) para o app calcular o custo do recheio por cookie.${comBotao ? ` <button type="button" class="btn-sec" class="np-ir-comprar" style="padding:.1rem .7rem; margin-left:.3rem;">Ir para Comprar</button>` : ""}</div>`;
   }
   const total = lista.reduce((a,i)=> a + custoIngrediente(i), 0);
   return `<div style="font-size:.85rem; margin:.3rem 0;">Todos têm preço. O recheio custa <b>${brlUn(total)}</b> por unidade do produto.</div>`;
@@ -822,7 +860,9 @@ function renderProdutosNovos(grade){
     const div = document.createElement("div");
     div.className = "cartao c6";
     const preco = parseFloat(precosVenda[p.id]);
-    const linhasIng = p.recheio.map(i=>`<tr><td>${esc(i.n)}</td><td class="qty">${textoQtdIng(i)}</td></tr>`).join("");
+    const recSel = p.recheioRec ? receitasRecheio.find(r=> r.id === p.recheioRec.id) : null;
+    const linhaRec = recSel ? `<tr><td>Recheio: ${esc(recSel.nome)}</td><td class="qty">${fmtNum(p.recheioRec.g)} g</td></tr>` : "";
+    const linhasIng = linhaRec + p.recheio.map(i=>`<tr><td>${esc(i.n)}</td><td class="qty">${textoQtdIng(i)}</td></tr>`).join("");
     const linhasEmb = p.emb.map(e=>`<tr><td>${esc(e.nome)}</td><td class="qty">${esc(String(e.qtd))} un</td></tr>`).join("");
     const embSem = p.emb.filter(e=>!embTemPreco(e.nome)).map(e=>e.nome);
     const avisoEmb = embSem.length ? `<div style="font-size:.85rem; color:var(--neg); margin:.4rem 0;">Atenção: ${embSem.map(esc).join(", ")} ainda ${embSem.length > 1 ? "não têm" : "não tem"} preço. Lance a compra em Comprar; até lá o custo fica sem ${embSem.length > 1 ? "elas" : "ela"}.</div>` : "";
@@ -833,7 +873,7 @@ function renderProdutosNovos(grade){
       <table>${tableHead()}<tbody>${linhasIng || `<tr><td colspan="2" style="opacity:.7;">Sem ingrediente a mais.</td></tr>`}</tbody></table>
       <div class="sub" style="margin-top:.7rem;">Embalagem de cada unidade</div>
       <table><tbody>${linhasEmb || `<tr><td style="opacity:.7;">Usa a embalagem padrão dos cookies.</td></tr>`}</tbody></table>
-      ${avisoRecheio(p.recheio, false)}
+      ${avisoRecheio(p.recheio.concat(ingsDoRecheioRec(p)), false)}
       ${avisoEmb}
       <div class="acoes" style="display:flex; gap:.5rem; align-items:center; flex-wrap:wrap;">
         <button class="btn-sec" data-edit-prod="${esc(p.id)}" type="button">Editar produto</button>
@@ -867,8 +907,13 @@ function renderProdutosNovos(grade){
       <button id="np-rec-toggle" type="button" class="btn-sec">${novoProd.recheioAberto ? "Fechar recheio" : (novoProd.ing.length ? "Recheio (" + novoProd.ing.length + " ingrediente" + (novoProd.ing.length > 1 ? "s" : "") + ") — abrir" : "+ Adicionar recheio")}</button>
       ${!novoProd.recheioAberto && novoProd.ing.length ? avisoRecheio(novoProd.ing, false) : ""}
       ${novoProd.recheioAberto ? `
-      <strong style="font-size:.9rem;">Recheio (por unidade do produto)</strong>
-      <div class="sub" style="margin:0;">Escreva o <b>total que vai em cada unidade inteira</b>. Exemplo: se a marmita toda leva 86 g de Nutella, escreva 86. O app <b>não</b> multiplica esse número pela massa.</div>
+      <strong style="font-size:.9rem;">Recheio (da lista de receitas de recheio)</strong>
+      ${receitasRecheio.length ? `
+      <select id="np-rr-sel" style="${inp}"><option value="">Sem recheio</option>${receitasRecheio.map(r=>`<option value="${esc(r.id)}"${novoProd.recRec.id === r.id ? " selected" : ""}>${esc(r.nome)}</option>`).join("")}</select>
+      ${novoProd.recRec.id ? `<input id="np-rr-g" type="number" step="0.5" min="0" inputmode="decimal" placeholder="Quantos gramas de recheio em cada unidade (ex.: 30)" value="${esc(novoProd.recRec.g)}" style="${inp}">${previaRecheioRec(novoProd.recRec)}` : ""}
+      ` : `<div class="sub" style="margin:0;">Ainda não tem receita de recheio. Crie uma no cartão "Receitas de recheio", logo acima, e volte aqui para escolher.</div>`}
+      <strong style="font-size:.9rem;">Cobertura e outros ingredientes (por unidade do produto)</strong>
+      <div class="sub" style="margin:0;">Aqui entra a cobertura (diga qual é e quanto, em gramas ou unidades) e qualquer outro ingrediente avulso. Escreva o <b>total que vai em cada unidade inteira</b>. Exemplo: se a marmita toda leva 86 g de Nutella, escreva 86. O app <b>não</b> multiplica esse número pela massa.</div>
       ${novoProd.ing.length ? `<ul style="margin:0; padding-left:1.1rem; font-size:.9rem; display:grid; gap:.35rem;">${novoProd.ing.map((i,k)=>`<li>${esc(i.n)}${tagPrecoIng(i)}: <input type="number" step="0.1" inputmode="decimal" data-np-q-ing="${k}" value="${i.unidade === "un" ? i.qtd : i.g}" style="${nIn}"> ${i.unidade === "un" ? "un" : "g"} <button type="button" class="btn-sec" data-np-del-ing="${k}" style="padding:.1rem .6rem; margin-left:.4rem;">tirar</button></li>`).join("")}</ul>` : ""}
       <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
         <input id="np-ing-n" list="np-ing-lista" type="text" placeholder="Ingrediente" style="${CK_INPUT} flex:2; min-width:140px;">
@@ -898,8 +943,12 @@ function renderProdutosNovos(grade){
 
   const q = id => f.querySelector("#" + id);
   q("np-nome").addEventListener("input", e=>{ novoProd.nome = e.target.value; });
+  const rrSel = q("np-rr-sel");
+  if (rrSel) rrSel.addEventListener("change", e=>{ novoProd.recRec.id = e.target.value; if (!novoProd.recRec.id) novoProd.recRec.g = ""; render(); });
+  const rrG2 = q("np-rr-g");
+  if (rrG2){ rrG2.addEventListener("input", e=>{ novoProd.recRec.g = e.target.value; }); rrG2.addEventListener("change", ()=> render()); }
   q("np-rec-toggle").addEventListener("click", ()=>{ novoProd.recheioAberto = !novoProd.recheioAberto; render(); });
-  const irC = q("np-ir-comprar"); if (irC) irC.addEventListener("click", ()=> irPara("comprar"));
+  f.querySelectorAll(".np-ir-comprar").forEach(bt=> bt.addEventListener("click", ()=> irPara("comprar")));
   q("np-receita").addEventListener("change", e=>{ novoProd.receitaId = e.target.value; console.log("[receitas-massa] produto em edicao agora usa:", novoProd.receitaId, "->", nomeReceitaMassa(novoProd.receitaId)); });
   q("np-massa").addEventListener("input", e=>{ novoProd.massaQtd = e.target.value; });
   q("np-preco").addEventListener("input", e=>{ novoProd.preco = e.target.value; });
@@ -950,7 +999,9 @@ function renderProdutosNovos(grade){
     saveExtras(itensExtras);
     const receitaId = (novoProd.receitaId === RECEITA_BASE_ID || receitaMassaPorId(novoProd.receitaId)) ? novoProd.receitaId : RECEITA_BASE_ID;
     console.log("[receitas-massa] salvando produto", nome, "com receita:", receitaId);
-    const dados = { nome, extra:true, receitaId, massaQtd, recheio:novoProd.ing, emb:novoProd.emb };
+    const rrG = parseFloat(novoProd.recRec.g);
+    if (novoProd.recRec.id && !(rrG > 0)){ novoProd.msg = "Você escolheu um recheio: diga quantos gramas dele vão em cada unidade (ex.: 30)."; render(); return; }
+    const dados = { nome, extra:true, receitaId, massaQtd, recheio:novoProd.ing, emb:novoProd.emb, recheioRec:(novoProd.recRec.id && rrG > 0) ? { id:novoProd.recRec.id, g:rrG } : null };
     let id = novoProd.editId, msg;
     if (id){
       const i = produtosExtras.findIndex(p=>p.id === id);
@@ -971,7 +1022,7 @@ function renderProdutosNovos(grade){
     const p = produtosExtras.find(x=>x.id === b.dataset.editProd);
     if (!p) return;
     novoProd = { editId:p.id, nome:p.nome, receitaId:p.receitaId || RECEITA_BASE_ID, massaQtd:String(p.massaQtd), preco:String(precosVenda[p.id] ?? ""),
-      ing:p.recheio.map(i=>Object.assign({}, i)), emb:p.emb.map(e=>Object.assign({}, e)), recheioAberto:p.recheio.length > 0, msg:"" };
+      ing:p.recheio.map(i=>Object.assign({}, i)), emb:p.emb.map(e=>Object.assign({}, e)), recRec:{ id:(p.recheioRec && p.recheioRec.id) || "", g:String((p.recheioRec && p.recheioRec.g) || "") }, recheioAberto:p.recheio.length > 0 || !!p.recheioRec, msg:"" };
     render();
     const alvo = document.getElementById("np-form");
     if (alvo) alvo.scrollIntoView({ behavior:"smooth", block:"start" });
@@ -1005,6 +1056,100 @@ function montarIngReceitaMassa(nomeDigitado, q, u){
   if (u === "un" || (ex && ex.unidade === "un")) return { n:nome, unidade:"un", qtd:q };
   return { n:nome, g:q, unidade:"kg", tamTipico:(ex && ex.tamTipico) || 1000 };
 }
+// ---- Receitas de recheio: cadastro (total da receita em gramas) ----
+function recFormVazio(msg){ return { editId:null, nome:"", ing:[], msg:msg || "" }; }
+let recForm = recFormVazio();
+function renderReceitasRecheio(grade){
+  receitasRecheio.forEach(r=>{
+    const peso = pesoRecheio(r), tot = custoRecheioTotal(r);
+    const usadaPor = produtosExtras.filter(p=> p.recheioRec && p.recheioRec.id === r.id).map(p=> p.nome);
+    const div = document.createElement("div");
+    div.className = "cartao c6";
+    div.innerHTML = `
+      <h2>Recheio: ${esc(r.nome)}</h2>
+      <div class="sub">A receita toda pesa ${fmtNum(peso)} g${tot === null ? " · falta preço de algum ingrediente" : " e custa " + brl(tot) + " · <b>" + brlUn(tot / peso) + " por grama</b> (30 g custam " + brlUn(tot / peso * 30) + ")"}</div>
+      <table><thead><tr><th>Ingrediente</th><th class="qty">Na receita</th><th class="qty">Custa</th></tr></thead><tbody>${
+        r.ing.map(i=>{ const c = custoIngrediente(i); return `<tr><td>${esc(i.n)}</td><td class="qty">${i.unidade === "un" ? i.qtd + " un (~" + fmtNum(i.qtd * G_OVO) + " g)" : i.g + " g"}</td><td class="qty">${c === null ? `<span style="color:var(--neg);">sem preço</span>` : brlUn(c)}</td></tr>`; }).join("")
+      }</tbody></table>
+      ${avisoRecheio(r.ing, false)}
+      <div class="sub" style="margin-top:.4rem;">${usadaPor.length ? "Usada por: " + esc(usadaPor.join(", ")) : "Ainda nenhum produto usa este recheio."}</div>
+      <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
+        <button class="btn-sec" data-edit-rr="${esc(r.id)}" type="button">Editar</button>
+        ${usadaPor.length ? `<span style="font-size:.78rem; opacity:.65; align-self:center;">Em uso: não dá para excluir.</span>` : `<button class="btn-sec" data-del-rr="${esc(r.id)}" type="button">Excluir</button>`}
+      </div>`;
+    grade.appendChild(div);
+  });
+
+  const f = document.createElement("div");
+  f.className = "cartao c12";
+  const editando = !!recForm.editId;
+  const inp = CK_INPUT + " width:100%; box-sizing:border-box;";
+  const pesoForm = recForm.ing.reduce((a,i)=> a + pesoDoIngRec(i), 0);
+  f.innerHTML = `
+    <h2>${editando ? "Editar receita de recheio" : "Receitas de recheio"}</h2>
+    <div class="sub">Escreva a receita do recheio <b>inteira, do jeito que você faz</b> (total de cada ingrediente). O app soma o peso, descobre quanto custa cada grama e, no cookie, você só diz quantos gramas de recheio ele leva. Ovo conta como ${G_OVO} g.</div>
+    <datalist id="rr-ing-lista">${todosIngredientesUnicos().map(i=>`<option value="${esc(i.n)}">`).join("")}</datalist>
+    <div style="display:grid; gap:.6rem; max-width:560px;">
+      <input id="rr-nome" type="text" placeholder="Nome do recheio (ex.: Red Velvet)" value="${esc(recForm.nome)}" style="${inp}">
+      ${recForm.ing.length ? `<ul style="margin:0; padding-left:1.1rem; font-size:.9rem; display:grid; gap:.35rem;">${recForm.ing.map((i,k)=>`<li>${esc(i.n)}${tagPrecoIng(i)}: <input type="number" step="0.1" inputmode="decimal" data-rr-q="${k}" value="${i.unidade === "un" ? i.qtd : i.g}" style="${CK_INPUT} width:84px;"> ${i.unidade === "un" ? "un" : "g"} <button type="button" class="btn-sec" data-rr-del="${k}" style="padding:.1rem .6rem; margin-left:.4rem;">tirar</button></li>`).join("")}</ul>
+      <div class="sub" style="margin:0;">A receita toda pesa <b>${fmtNum(pesoForm)} g</b>.</div>` : `<div style="font-size:.85rem; opacity:.7;">Nenhum ingrediente ainda.</div>`}
+      <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
+        <input id="rr-ing-n" list="rr-ing-lista" type="text" placeholder="Ingrediente" style="${CK_INPUT} flex:2; min-width:140px;">
+        <input id="rr-ing-q" type="number" step="0.1" inputmode="decimal" placeholder="Quanto" style="${CK_INPUT} flex:1; min-width:80px;">
+        <select id="rr-ing-u" style="${CK_INPUT}"><option value="g">gramas</option><option value="un">unidades (ovo)</option></select>
+        <button id="rr-ing-add" type="button" class="btn-sec">+ ingrediente</button>
+      </div>
+      ${avisoRecheio(recForm.ing, true)}
+      <button id="rr-salvar" type="button" style="${CK_BTN}">${editando ? "Salvar alterações" : "Salvar receita de recheio"}</button>
+      ${editando ? `<button id="rr-cancelar" type="button" class="btn-sec">Cancelar edição</button>` : ""}
+      <div style="font-size:.85rem;">${esc(recForm.msg)}</div>
+    </div>`;
+  grade.appendChild(f);
+
+  const q = id => f.querySelector("#" + id);
+  q("rr-nome").addEventListener("input", e=>{ recForm.nome = e.target.value; });
+  f.querySelectorAll(".np-ir-comprar").forEach(bt=> bt.addEventListener("click", ()=> irPara("comprar")));
+  f.querySelectorAll("[data-rr-q]").forEach(el=> el.addEventListener("input", e=>{
+    const i = recForm.ing[parseInt(e.target.dataset.rrQ)], v = parseFloat(e.target.value);
+    if (!i || isNaN(v) || v <= 0) return;
+    if (i.unidade === "un") i.qtd = v; else i.g = v;
+  }));
+  f.querySelectorAll("[data-rr-q]").forEach(el=> el.addEventListener("change", ()=> render()));
+  f.querySelectorAll("[data-rr-del]").forEach(b=> b.addEventListener("click", ()=>{ recForm.ing.splice(parseInt(b.dataset.rrDel), 1); render(); }));
+  q("rr-ing-add").addEventListener("click", ()=>{
+    const n = q("rr-ing-n").value.trim(), v = parseFloat(q("rr-ing-q").value), u = q("rr-ing-u").value;
+    if (!n || isNaN(v) || v <= 0){ recForm.msg = "Escreva o ingrediente e quanto vai na receita inteira."; render(); return; }
+    if (u === "un" && !/ovo/.test(normNome(n))){ recForm.msg = "Unidade só vale para ovo. Para os outros, escreva em gramas."; render(); return; }
+    if (recForm.ing.some(i=> normNome(i.n) === normNome(n))){ recForm.msg = "Esse ingrediente já está na receita. Mude a quantidade dele na lista."; render(); return; }
+    recForm.ing.push(montarIngProprio(n, v, u)); recForm.msg = ""; render();
+  });
+  q("rr-salvar").addEventListener("click", ()=>{
+    const nome = recForm.nome.trim();
+    if (!nome){ recForm.msg = "Dê um nome ao recheio."; render(); return; }
+    if (receitasRecheio.some(r=> r.id !== recForm.editId && normNome(r.nome) === normNome(nome))){ recForm.msg = "Já existe um recheio com esse nome."; render(); return; }
+    if (!recForm.ing.length){ recForm.msg = "Coloque pelo menos um ingrediente."; render(); return; }
+    const dados = { nome, ing: recForm.ing.map(i=>{ const c = Object.assign({}, i); delete c.porCookie; return c; }) };
+    if (recForm.editId){ const idx = receitasRecheio.findIndex(r=> r.id === recForm.editId); if (idx >= 0) receitasRecheio[idx] = Object.assign({ id:recForm.editId }, dados); }
+    else receitasRecheio.push(Object.assign({ id:"rr" + Date.now() }, dados));
+    saveReceitasRecheio(receitasRecheio); sincronizarProdutosExtras();
+    recForm = recFormVazio(`"${nome}" salvo. Registre a compra dos ingredientes sem preço em Comprar e escolha este recheio ao cadastrar o cookie.`);
+    render();
+  });
+  const canc = q("rr-cancelar"); if (canc) canc.addEventListener("click", ()=>{ recForm = recFormVazio(); render(); });
+  grade.querySelectorAll("[data-edit-rr]").forEach(b=> b.addEventListener("click", ()=>{
+    const r = receitasRecheio.find(x=> x.id === b.dataset.editRr); if (!r) return;
+    recForm = { editId:r.id, nome:r.nome, ing:r.ing.map(i=>Object.assign({ porCookie:true }, i)), msg:"" };
+    render(); const el = document.getElementById("rr-nome"); if (el) el.scrollIntoView({ block:"center" });
+  }));
+  grade.querySelectorAll("[data-del-rr]").forEach(b=> b.addEventListener("click", ()=>{
+    const id = b.dataset.delRr;
+    if (produtosExtras.some(p=> p.recheioRec && p.recheioRec.id === id)) return;
+    if (!confirm("Excluir esta receita de recheio?")) return;
+    receitasRecheio = receitasRecheio.filter(r=> r.id !== id);
+    saveReceitasRecheio(receitasRecheio); render();
+  }));
+}
+
 function renderReceitasMassa(grade){
   // um cartão para cada receita extra já salva
   receitasMassa.forEach(r=>{
@@ -1198,6 +1343,7 @@ function render(){
   });
 
   renderReceitasMassa(grade);
+  renderReceitasRecheio(grade);
   renderProdutosNovos(grade);
 
   wrap.querySelectorAll(".rs-sel").forEach(sel=> sel.addEventListener("change", e=>{
@@ -1303,6 +1449,8 @@ function todosIngredientesUnicos(){
   massaBase.forEach(i=> map.set(i.n, i));
   sabores.forEach(s=> s.recheio.forEach(i=> map.set(i.n, i)));
   receitasMassa.forEach(r=> ingsDaReceita(r).forEach(i=>{ if (!map.has(i.n)) map.set(i.n, i); }));
+  receitasRecheio.forEach(r=> r.ing.forEach(i=>{ if (!map.has(i.n)) map.set(i.n, i); }));
+  try { recForm.ing.forEach(i=>{ if (!map.has(i.n)) map.set(i.n, i); }); } catch(e) {}
   try { novoProd.ing.forEach(i=>{ if (!map.has(i.n)) map.set(i.n, i); }); } catch(e) {}   // recheio que está sendo cadastrado já aparece em Comprar
   return Array.from(map.values());
 }
@@ -4452,7 +4600,7 @@ function renderPainel(){
 function estadoCompleto(){
   return {
     precos, estoque, recheioGramas, precosVenda, custosFixos, custosFixosExtras,
-    atalhosExtras, itensExtras, produtosExtras, receitaExtra, receitasMassa, receitaSabor, historicoProducao, historicoVendas, historicoCaixa,
+    atalhosExtras, itensExtras, produtosExtras, receitaExtra, receitasMassa, receitasRecheio, receitaSabor, historicoProducao, historicoVendas, historicoCaixa,
     tema: loadTheme(), rendimentoFornada: RENDIMENTO_FORNADA, combos,
     metaProducaoMensal, baseHistorica, sidebarPrefs, contasData,
     historicoMoldados, saldoCookies, historicoCompras
@@ -4495,6 +4643,7 @@ async function carregarDoBanco(){
       if (d.itensExtras) itensExtras = d.itensExtras;
       if (d.produtosExtras){ produtosExtras = d.produtosExtras; saveProdutosExtras(produtosExtras); sincronizarProdutosExtras(); }
       if (Array.isArray(d.receitasMassa)){ receitasMassa = d.receitasMassa; saveReceitasMassa(receitasMassa); console.log("[receitas-massa] vindas do banco:", receitasMassa.length); }
+      if (Array.isArray(d.receitasRecheio)){ receitasRecheio = d.receitasRecheio; saveReceitasRecheio(receitasRecheio); sincronizarProdutosExtras(); }
       if (d.receitaSabor && typeof d.receitaSabor === "object"){ receitaSabor = d.receitaSabor; saveReceitaSabor(receitaSabor); sincronizarProdutosExtras(); }
       if (d.receitaExtra){ receitaExtra = d.receitaExtra; saveReceitaExtra(receitaExtra); sincronizarProdutosExtras(); }
       if (d.historicoProducao) historicoProducao = d.historicoProducao;
